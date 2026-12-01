@@ -1,5 +1,6 @@
 import { getSupabaseAdmin } from "./supabase.js";
 import { sendEmailFromUserResult } from "../email-service.js";
+import { defaultPermissions, getExplicitPermissionsFor, mergePermissions } from "./permissions.js";
 import type {
   AuditLogRow,
   NotificationRow,
@@ -161,6 +162,58 @@ export async function notifyAllAdmins(params: {
     await createNotification({
       recipientId: admin.id,
       recipientType: "admin",
+      title: params.title,
+      message: params.message,
+      type: params.type,
+      ticketId: params.ticketId,
+    });
+  }
+}
+
+/** Active users who can manage stationary: super admin and anyone with effective stationary_admin. */
+export async function getStationaryAdminRecipients(): Promise<Profile[]> {
+  const supabase = getSupabaseAdmin();
+  const [adminsRes, transferRes, overrideRes] = await Promise.all([
+    supabase.from("profiles").select("*").eq("role", "admin").eq("isActive", true),
+    supabase.from("profiles").select("*").eq("role", "transfer").eq("stationaryAccess", true).eq("isActive", true),
+    supabase.from("user_permissions").select("userId").eq("permission", "stationary_admin").eq("granted", true),
+  ]);
+
+  const byId = new Map<string, Profile>();
+  for (const p of (adminsRes.data as Profile[] | null) ?? []) byId.set(p.id, p);
+  for (const p of (transferRes.data as Profile[] | null) ?? []) byId.set(p.id, p);
+
+  const overrideIds = ((overrideRes.data as { userId: string }[] | null) ?? [])
+    .map((r) => r.userId)
+    .filter((id) => !byId.has(id));
+  if (overrideIds.length) {
+    const { data: extra } = await supabase
+      .from("profiles")
+      .select("*")
+      .in("id", overrideIds)
+      .eq("isActive", true);
+    for (const p of (extra as Profile[] | null) ?? []) byId.set(p.id, p);
+  }
+
+  const profiles = [...byId.values()];
+  const overrides = await getExplicitPermissionsFor(profiles.map((p) => p.id));
+  return profiles.filter((p) => {
+    const effective = mergePermissions(defaultPermissions(p), overrides.get(p.id) ?? {});
+    return !!effective.stationary_admin;
+  });
+}
+
+export async function notifyStationaryAdmins(params: {
+  title: string;
+  message: string;
+  type: NotificationRow["type"];
+  ticketId?: string;
+}) {
+  const recipients = await getStationaryAdminRecipients();
+  for (const recipient of recipients) {
+    await createNotification({
+      recipientId: recipient.id,
+      recipientType: recipient.role as Role,
       title: params.title,
       message: params.message,
       type: params.type,

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { createRouter, authedQuery, stationaryAdminQuery } from "./middleware.js";
 import { getSupabaseAdmin } from "./lib/supabase.js";
-import { createAuditLog, notifyAllAdmins, notifyBranchUsers, notifyClusterUsers, requireRoleExists, recordEmailError, recordEmailFailure, sendEmailTally, portalButton } from "./lib/utils.js";
+import { createAuditLog, getStationaryAdminRecipients, notifyBranchUsers, notifyClusterUsers, notifyStationaryAdmins, requireRoleExists, recordEmailError, recordEmailFailure, sendEmailTally, portalButton } from "./lib/utils.js";
 import type { BranchRole } from "./lib/db-types.js";
 import { sendEmailFromUserResult } from "./email-service.js";
 
@@ -504,19 +504,15 @@ export const stationaryRouter = createRouter({
             }
           }
         } else {
-          // No cluster assigned: email the order directly to all admins for review/approval.
-          const { data: admins } = await supabase
-            .from("profiles")
-            .select("id, email")
-            .eq("role", "admin")
-            .eq("isActive", true);
+          // No cluster assigned: email only super admin / users assigned for stationary admin.
+          const recipients = await getStationaryAdminRecipients();
           const { data: sender } = await supabase
             .from("profiles")
             .select("branchName, email")
             .eq("id", ctx.user.id)
             .maybeSingle();
-          if (!admins?.length) {
-            recordEmailFailure(emailStatus, "No active admins found to notify about this order.");
+          if (!recipients.length) {
+            recordEmailFailure(emailStatus, "No active super admin or stationary-assigned admin found to notify about this order.");
           } else if (!sender?.email) {
             recordEmailFailure(emailStatus, "Your profile has no email address on record.");
           } else {
@@ -525,11 +521,11 @@ export const stationaryRouter = createRouter({
               const item = itemMap.get(it.itemId);
               return `<tr><td style="padding:6px 8px;border-bottom:1px solid #eee;">${item?.name || it.itemId}</td><td style="padding:6px 8px;border-bottom:1px solid #eee;text-align:center;">${it.quantity}</td></tr>`;
             }).join("");
-            for (const admin of admins) {
+            for (const recipient of recipients) {
               await sendEmailTally(
                 emailStatus,
                 ctx.user.id,
-                admin.email,
+                recipient.email,
                 `New Stationary Order from ${branchLabel}`,
                 `<div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;">
                     <h2 style="color:#DC2626;">New Stationary Order</h2>
@@ -562,7 +558,7 @@ export const stationaryRouter = createRouter({
       const branchCodeN = branchInfo?.code || "";
       const notifMessage = `New stationary order placed by ${branchLabelN}${branchCodeN ? ` (${branchCodeN})` : ""} on ${input.orderDate || new Date().toISOString().slice(0, 10)}.`;
       if (clusterId) await notifyClusterUsers(clusterId, "New Stationary Order", `${notifMessage} Please review and approve.`, "stationary_order_created");
-      await notifyAllAdmins({ title: "New Stationary Order", message: notifMessage, type: "stationary_order_created" });
+      await notifyStationaryAdmins({ title: "New Stationary Order", message: notifMessage, type: "stationary_order_created" });
 
       await createAuditLog({ userId: ctx.user.id, userType: "branch", userName: ctx.user.name, action: "place_stationary_order", entityType: "stationaryOrder", entityId: orderId, details: { emailStatus } });
 
@@ -699,7 +695,7 @@ export const stationaryRouter = createRouter({
         const branchLabelN = (sender.data as { branchName?: string } | null)?.branchName || "Branch";
         const notifMessage = `Order from ${branchLabelN} (order date ${orderDateLabel}) was marked as received.`;
         if (order.clusterId) await notifyClusterUsers(order.clusterId, "Stationary Order Received", notifMessage, "stationary_order_received");
-        await notifyAllAdmins({ title: "Stationary Order Received", message: notifMessage, type: "stationary_order_received" });
+        await notifyStationaryAdmins({ title: "Stationary Order Received", message: notifMessage, type: "stationary_order_received" });
       } catch { /* notification failures should not break the mutation */ }
 
       await createAuditLog({ userId: ctx.user.id, userType: "branch", userName: ctx.user.name, action: "receive_stationary_order", entityType: "stationaryOrder", entityId: input.orderId, details: { emailStatus } });
@@ -902,7 +898,7 @@ export const stationaryRouter = createRouter({
         const branchCodeN = branchInfo.data?.code || "";
         const notifMessage = `Stationary order from ${branchLabelN}${branchCodeN ? ` (${branchCodeN})` : ""} was cancelled by the branch.`;
         if (order.clusterId) await notifyClusterUsers(order.clusterId, "Stationary Order Cancelled", notifMessage, "stationary_order_cancelled");
-        await notifyAllAdmins({ title: "Stationary Order Cancelled", message: notifMessage, type: "stationary_order_cancelled" });
+        await notifyStationaryAdmins({ title: "Stationary Order Cancelled", message: notifMessage, type: "stationary_order_cancelled" });
       } catch { /* notification failures should not break the mutation */ }
 
       await createAuditLog({ userId: ctx.user.id, userType: "branch", userName: ctx.user.name, action: "cancel_stationary_order", entityType: "stationaryOrder", entityId: input.orderId });
