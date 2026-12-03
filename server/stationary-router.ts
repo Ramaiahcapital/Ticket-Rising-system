@@ -296,7 +296,8 @@ export const stationaryRouter = createRouter({
     // The Super Admin controls this per user from Users & Access. Role defaults
     // preserve the previous behaviour (admins, branch users, transfer users
     // with stationary access).
-    const roleAllowed = !!ctx.permissions?.stationary_order;
+    const isBranchUser = ctx.user.role === "branch" && !!(ctx.user as any).branchId;
+    const roleAllowed = !!ctx.permissions?.stationary_order && isBranchUser;
     const canOrder = enabled && inWindow && roleAllowed;
     return {
       enabled,

@@ -15,7 +15,7 @@ const STATUS_META: Record<string, { label: string; cls: string }> = {
 export default function StationaryPortal() {
   const utils = trpc.useUtils();
   const status = trpc.stationary.getPortalStatus.useQuery();
-  const { data: items, isLoading } = trpc.stationary.getOrderableItems.useQuery(undefined, { enabled: !!status.data?.canOrder });
+  const { data: items, isLoading, error: itemsError } = trpc.stationary.getOrderableItems.useQuery(undefined, { enabled: !!status.data?.canOrder });
   const myOrders = trpc.stationary.myOrders.useQuery();
   const placeOrder = trpc.stationary.placeOrder.useMutation({
     onSuccess: (res) => {
@@ -84,11 +84,19 @@ export default function StationaryPortal() {
     return <div className="flex justify-center py-20"><Loader2 className="w-8 h-8 animate-spin text-red-600" /></div>;
   }
 
-  const s = status.data!;
+  if (status.error || !status.data) {
+    return (
+      <div className="bg-white rounded-xl border border-gray-200 p-8 text-center">
+        <p className="text-sm text-red-600">{status.error?.message || "Failed to load stationary portal status."}</p>
+      </div>
+    );
+  }
 
-  // Ordering is only possible while the admin has the portal enabled and the window is open.
+  const s = status.data;
+
+  // Ordering is only possible for branch users with stationary access while the portal is open.
   // "My Orders" stays available at all times.
-  const canOrderNow = s.enabled && s.inWindow;
+  const canOrderNow = !!s.canOrder;
   const closedMsg = s.windowOpenAt && new Date(s.windowOpenAt).getTime() > Date.now()
     ? `Ordering opens on ${new Date(s.windowOpenAt).toLocaleString()}.`
     : s.windowCloseAt
@@ -173,11 +181,25 @@ export default function StationaryPortal() {
           {!canOrderNow ? (
             <div className="bg-white rounded-xl border border-gray-200">
               <div className="flex flex-col items-center justify-center py-16 text-center">
-                {!s.enabled
+                {!s.roleAllowed
                   ? <XCircle className="w-10 h-10 text-gray-300" />
-                  : <Clock className="w-10 h-10 text-gray-300" />}
-                <h2 className="mt-3 text-lg font-semibold text-gray-700">{!s.enabled ? "Stationary portal is disabled" : "Ordering window is closed"}</h2>
-                <p className="text-sm text-gray-500 mt-1 max-w-sm">{!s.enabled ? "The administrator has not enabled stationary ordering yet." : closedMsg}</p>
+                  : !s.enabled
+                    ? <XCircle className="w-10 h-10 text-gray-300" />
+                    : <Clock className="w-10 h-10 text-gray-300" />}
+                <h2 className="mt-3 text-lg font-semibold text-gray-700">
+                  {!s.roleAllowed
+                    ? "Stationary ordering not available"
+                    : !s.enabled
+                      ? "Stationary portal is disabled"
+                      : "Ordering window is closed"}
+                </h2>
+                <p className="text-sm text-gray-500 mt-1 max-w-sm">
+                  {!s.roleAllowed
+                    ? "Only branch users with stationary ordering access can place orders."
+                    : !s.enabled
+                      ? "The administrator has not enabled stationary ordering yet."
+                      : closedMsg}
+                </p>
                 {myOrdersList.length > 0 && (
                   <button
                     onClick={() => setView("orders")}
@@ -208,6 +230,10 @@ export default function StationaryPortal() {
                 </div>
                 {isLoading ? (
                   <div className="p-8 text-center text-gray-400 text-sm">Loading…</div>
+                ) : itemsError ? (
+                  <div className="p-8 text-center text-red-600 text-sm">{itemsError.message || "Failed to load stationary items."}</div>
+                ) : (items?.length ?? 0) === 0 ? (
+                  <div className="p-8 text-center text-gray-400 text-sm">No stationary items available right now.</div>
                 ) : (
                   <div className="divide-y divide-gray-50">
                     {items?.filter(it => !itemSearch || it.name.toLowerCase().includes(itemSearch.toLowerCase())).map((it) => {
