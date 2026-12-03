@@ -29,12 +29,6 @@ function nowWindowOpen(settings: { windowOpenAt: string | null; windowCloseAt: s
   return true;
 }
 
-/** Resolve the branch id for the acting branch user (from the linked branch). */
-function getActingBranchId(ctx: { user: { role: string; branchId?: string | null } }): string {
-  const id = (ctx.user as { branchId?: string | null }).branchId;
-  if (!id) throw new Error("Your account is not linked to a branch");
-  return id;
-}
 
 /**
  * When a branch modifies an order that was already cluster-approved, reset the
@@ -285,24 +279,24 @@ export const stationaryRouter = createRouter({
       return { success: true };
     }),
 
-  // ---------------- Branch: portal access check ----------------
-  // Returns whether the current branch user can currently order + the active window.
+  // ---------------- Portal access check ----------------
+  // Returns whether the current user can currently order + the active window.
+  // Access is permission-driven (Users & Access). Placing orders also requires
+  // a linked branch because stationary orders are stored per branch.
   getPortalStatus: authedQuery.query(async ({ ctx }) => {
     const supabase = getSupabaseAdmin();
     const settings = await getPortalSettings(supabase);
     const enabled = settings?.enabled ?? false;
     const inWindow = nowWindowOpen(settings);
     const allowedRoles = ((settings?.allowedRoles as unknown) ?? []) as string[];
-    // The Super Admin controls this per user from Users & Access. Role defaults
-    // preserve the previous behaviour (admins, branch users, transfer users
-    // with stationary access).
-    const isBranchUser = ctx.user.role === "branch" && !!(ctx.user as any).branchId;
-    const roleAllowed = !!ctx.permissions?.stationary_order && isBranchUser;
-    const canOrder = enabled && inWindow && roleAllowed;
+    const roleAllowed = !!ctx.permissions?.stationary_order;
+    const hasBranch = !!(ctx.user as any).branchId;
+    const canOrder = enabled && inWindow && roleAllowed && hasBranch;
     return {
       enabled,
       inWindow,
       roleAllowed,
+      hasBranch,
       canOrder,
       windowOpenAt: settings?.windowOpenAt ?? null,
       windowCloseAt: settings?.windowCloseAt ?? null,
@@ -310,14 +304,16 @@ export const stationaryRouter = createRouter({
     };
   }),
 
-  // ---------------- Branch: items available to order (with remaining quota) ----------------
+  // ---------------- Items available to order (with remaining quota) ----------------
   getOrderableItems: authedQuery.query(async ({ ctx }) => {
     const supabase = getSupabaseAdmin();
-    if (ctx.user.role !== "branch") throw new Error("Only branch users can order stationary");
     if (!ctx.permissions?.stationary_order) {
       throw new Error("You do not have stationary ordering access. Contact an administrator.");
     }
-    const branchId = getActingBranchId(ctx);
+    const branchId = (ctx.user as any).branchId as string | null | undefined;
+    if (!branchId) {
+      throw new Error("Your account is not linked to a branch. Contact an administrator to link a branch before ordering stationary.");
+    }
 
     const { data: items, error } = await supabase
       .from("stationary_items")
@@ -381,11 +377,13 @@ export const stationaryRouter = createRouter({
     )
     .mutation(async ({ ctx, input }) => {
       const supabase = getSupabaseAdmin();
-      if (ctx.user.role !== "branch") throw new Error("Only branch users can order stationary");
       if (!ctx.permissions?.stationary_order) {
         throw new Error("You do not have stationary ordering access. Contact an administrator.");
       }
-      const branchId = getActingBranchId(ctx);
+      const branchId = (ctx.user as any).branchId as string | null | undefined;
+      if (!branchId) {
+        throw new Error("Your account is not linked to a branch. Contact an administrator to link a branch before ordering stationary.");
+      }
 
       const settings = await getPortalSettings(supabase);
       if (!(settings?.enabled ?? false)) throw new Error("Stationary portal is disabled");
@@ -561,16 +559,17 @@ export const stationaryRouter = createRouter({
       if (clusterId) await notifyClusterUsers(clusterId, "New Stationary Order", `${notifMessage} Please review and approve.`, "stationary_order_created");
       await notifyStationaryAdmins({ title: "New Stationary Order", message: notifMessage, type: "stationary_order_created" });
 
-      await createAuditLog({ userId: ctx.user.id, userType: "branch", userName: ctx.user.name, action: "place_stationary_order", entityType: "stationaryOrder", entityId: orderId, details: { emailStatus } });
+      await createAuditLog({ userId: ctx.user.id, userType: "branch", userName: ctx.user.name ?? undefined, action: "place_stationary_order", entityType: "stationaryOrder", entityId: orderId, details: { emailStatus } });
 
       return { id: orderId, emailStatus };
     }),
 
-  // ---------------- Branch: my orders ----------------
+  // ---------------- My orders ----------------
   myOrders: authedQuery.query(async ({ ctx }) => {
     const supabase = getSupabaseAdmin();
-    if (ctx.user.role !== "branch") throw new Error("Only branch users can view their orders");
-    const branchId = getActingBranchId(ctx);
+    if (!ctx.permissions?.stationary_order) return [];
+    const branchId = (ctx.user as any).branchId as string | null | undefined;
+    if (!branchId) return [];
     const { data, error } = (await supabase
       .from("stationary_orders")
       .select("*, stationary_order_items(*, stationary_items(name, unit, threshold))")
@@ -617,8 +616,9 @@ export const stationaryRouter = createRouter({
     .input(z.object({ orderId: z.string() }))
     .mutation(async ({ ctx, input }) => {
       const supabase = getSupabaseAdmin();
-      if (ctx.user.role !== "branch") throw new Error("Only branch users can mark orders as received");
-      const branchId = getActingBranchId(ctx);
+      if (!ctx.permissions?.stationary_order) throw new Error("You do not have stationary ordering access.");
+      const branchId = (ctx.user as any).branchId as string | null | undefined;
+      if (!branchId) throw new Error("Your account is not linked to a branch.");
 
       const { data: order, error: oErr } = await supabase
         .from("stationary_orders")
@@ -699,7 +699,7 @@ export const stationaryRouter = createRouter({
         await notifyStationaryAdmins({ title: "Stationary Order Received", message: notifMessage, type: "stationary_order_received" });
       } catch { /* notification failures should not break the mutation */ }
 
-      await createAuditLog({ userId: ctx.user.id, userType: "branch", userName: ctx.user.name, action: "receive_stationary_order", entityType: "stationaryOrder", entityId: input.orderId, details: { emailStatus } });
+      await createAuditLog({ userId: ctx.user.id, userType: "branch", userName: ctx.user.name ?? undefined, action: "receive_stationary_order", entityType: "stationaryOrder", entityId: input.orderId, details: { emailStatus } });
       return { success: true, emailStatus };
     }),
 
@@ -708,8 +708,9 @@ export const stationaryRouter = createRouter({
     .input(z.object({ orderItemId: z.string(), quantity: z.number().int().min(0) }))
     .mutation(async ({ ctx, input }) => {
       const supabase = getSupabaseAdmin();
-      if (ctx.user.role !== "branch") throw new Error("Only branch users can edit their order");
-      const branchId = getActingBranchId(ctx);
+      if (!ctx.permissions?.stationary_order) throw new Error("You do not have stationary ordering access.");
+      const branchId = (ctx.user as any).branchId as string | null | undefined;
+      if (!branchId) throw new Error("Your account is not linked to a branch.");
 
       const { data: li, error: liErr } = await supabase
         .from("stationary_order_items")
@@ -757,7 +758,7 @@ export const stationaryRouter = createRouter({
 
       const emailStatus = await resubmitForClusterApproval(supabase, ctx, li.orderId, order.clusterId);
 
-      await createAuditLog({ userId: ctx.user.id, userType: "branch", userName: ctx.user.name, action: "edit_stationary_order_qty", entityType: "stationaryOrder", entityId: li.orderId, details: { orderItemId: input.orderItemId, quantity: input.quantity } });
+      await createAuditLog({ userId: ctx.user.id, userType: "branch", userName: ctx.user.name ?? undefined, action: "edit_stationary_order_qty", entityType: "stationaryOrder", entityId: li.orderId, details: { orderItemId: input.orderItemId, quantity: input.quantity } });
       return { success: true, emailStatus };
     }),
 
@@ -766,8 +767,9 @@ export const stationaryRouter = createRouter({
     .input(z.object({ orderItemId: z.string() }))
     .mutation(async ({ ctx, input }) => {
       const supabase = getSupabaseAdmin();
-      if (ctx.user.role !== "branch") throw new Error("Only branch users can edit their order");
-      const branchId = getActingBranchId(ctx);
+      if (!ctx.permissions?.stationary_order) throw new Error("You do not have stationary ordering access.");
+      const branchId = (ctx.user as any).branchId as string | null | undefined;
+      if (!branchId) throw new Error("Your account is not linked to a branch.");
 
       const { data: li, error: liErr } = await supabase
         .from("stationary_order_items")
@@ -802,7 +804,7 @@ export const stationaryRouter = createRouter({
       await createAuditLog({
         userId: ctx.user.id,
         userType: "branch",
-        userName: ctx.user.name,
+        userName: ctx.user.name ?? undefined,
         action: "delete_stationary_order_item",
         entityType: "stationaryOrder",
         entityId: li.orderId,
@@ -816,8 +818,9 @@ export const stationaryRouter = createRouter({
     .input(z.object({ orderId: z.string(), itemId: z.string(), quantity: z.number().int().min(1) }))
     .mutation(async ({ ctx, input }) => {
       const supabase = getSupabaseAdmin();
-      if (ctx.user.role !== "branch") throw new Error("Only branch users can edit their order");
-      const branchId = getActingBranchId(ctx);
+      if (!ctx.permissions?.stationary_order) throw new Error("You do not have stationary ordering access.");
+      const branchId = (ctx.user as any).branchId as string | null | undefined;
+      if (!branchId) throw new Error("Your account is not linked to a branch.");
 
       const { data: order, error: oErr } = await supabase
         .from("stationary_orders")
@@ -863,7 +866,7 @@ export const stationaryRouter = createRouter({
       await createAuditLog({
         userId: ctx.user.id,
         userType: "branch",
-        userName: ctx.user.name,
+        userName: ctx.user.name ?? undefined,
         action: "add_stationary_order_item",
         entityType: "stationaryOrder",
         entityId: input.orderId,
@@ -877,8 +880,9 @@ export const stationaryRouter = createRouter({
     .input(z.object({ orderId: z.string() }))
     .mutation(async ({ ctx, input }) => {
       const supabase = getSupabaseAdmin();
-      if (ctx.user.role !== "branch") throw new Error("Only branch users can cancel their order");
-      const branchId = getActingBranchId(ctx);
+      if (!ctx.permissions?.stationary_order) throw new Error("You do not have stationary ordering access.");
+      const branchId = (ctx.user as any).branchId as string | null | undefined;
+      if (!branchId) throw new Error("Your account is not linked to a branch.");
 
       const { data: order, error: oErr } = await supabase
         .from("stationary_orders")
@@ -902,7 +906,7 @@ export const stationaryRouter = createRouter({
         await notifyStationaryAdmins({ title: "Stationary Order Cancelled", message: notifMessage, type: "stationary_order_cancelled" });
       } catch { /* notification failures should not break the mutation */ }
 
-      await createAuditLog({ userId: ctx.user.id, userType: "branch", userName: ctx.user.name, action: "cancel_stationary_order", entityType: "stationaryOrder", entityId: input.orderId });
+      await createAuditLog({ userId: ctx.user.id, userType: "branch", userName: ctx.user.name ?? undefined, action: "cancel_stationary_order", entityType: "stationaryOrder", entityId: input.orderId });
       return { success: true };
     }),
 

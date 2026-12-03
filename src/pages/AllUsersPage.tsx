@@ -421,7 +421,10 @@ export default function AllUsersPage() {
   };
 
   const refreshAfterManage = async () => {
-    await utils.userDirectory.list.invalidate();
+    await Promise.all([
+      utils.userDirectory.list.invalidate(),
+      utils.auth.me.invalidate(),
+    ]);
   };
 
   const handleSaveManage = async () => {

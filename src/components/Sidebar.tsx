@@ -195,9 +195,14 @@ export default function Sidebar({ isAdmin, mobile, onClose }: SidebarProps) {
               <Forward className={`w-5 h-5 ${location.pathname === "/transfer-users" ? "text-red-600" : "text-gray-400"}`} /> Transfer Users
             </button>
             )}
+            {hasPermission("stationary_order") && (
+              <button onClick={() => go("/stationary")} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all ${location.pathname === "/stationary" ? "bg-red-50 text-red-600 border-l-[3px] border-red-600" : "text-gray-600 hover:bg-gray-50 hover:text-gray-900"}`}>
+                <Package className={`w-5 h-5 ${location.pathname === "/stationary" ? "text-red-600" : "text-gray-400"}`} /> Stationary Order
+              </button>
+            )}
             {hasPermission("stationary_admin") && (
               <button onClick={() => go("/stationary/admin")} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all ${location.pathname === "/stationary/admin" ? "bg-red-50 text-red-600 border-l-[3px] border-red-600" : "text-gray-600 hover:bg-gray-50 hover:text-gray-900"}`}>
-                <Package className={`w-5 h-5 ${location.pathname === "/stationary/admin" ? "text-red-600" : "text-gray-400"}`} /> Stationary
+                <Package className={`w-5 h-5 ${location.pathname === "/stationary/admin" ? "text-red-600" : "text-gray-400"}`} /> Stationary Admin
               </button>
             )}
             <button onClick={() => go("/email-settings")} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all ${location.pathname === "/email-settings" ? "bg-red-50 text-red-600 border-l-[3px] border-red-600" : "text-gray-600 hover:bg-gray-50 hover:text-gray-900"}`}>
@@ -262,6 +267,7 @@ export default function Sidebar({ isAdmin, mobile, onClose }: SidebarProps) {
             const items = clusterNavItems.filter(
               (i) => i.path !== "/tickets/new" || canRaiseTicket
             );
+            if (hasPermission("stationary_order")) items.push({ label: "Stationary", icon: Package, path: "/stationary" });
             if (hasPermission("stationary_admin")) items.push(stationaryAdminNavItem);
             return items.map((item) => {
               const isActive = location.pathname === item.path;

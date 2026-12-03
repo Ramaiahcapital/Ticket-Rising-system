@@ -181,7 +181,7 @@ export default function StationaryPortal() {
           {!canOrderNow ? (
             <div className="bg-white rounded-xl border border-gray-200">
               <div className="flex flex-col items-center justify-center py-16 text-center">
-                {!s.roleAllowed
+                {!s.roleAllowed || !s.hasBranch
                   ? <XCircle className="w-10 h-10 text-gray-300" />
                   : !s.enabled
                     ? <XCircle className="w-10 h-10 text-gray-300" />
@@ -189,16 +189,20 @@ export default function StationaryPortal() {
                 <h2 className="mt-3 text-lg font-semibold text-gray-700">
                   {!s.roleAllowed
                     ? "Stationary ordering not available"
-                    : !s.enabled
-                      ? "Stationary portal is disabled"
-                      : "Ordering window is closed"}
+                    : !s.hasBranch
+                      ? "Branch not linked"
+                      : !s.enabled
+                        ? "Stationary portal is disabled"
+                        : "Ordering window is closed"}
                 </h2>
                 <p className="text-sm text-gray-500 mt-1 max-w-sm">
                   {!s.roleAllowed
-                    ? "Only branch users with stationary ordering access can place orders."
-                    : !s.enabled
-                      ? "The administrator has not enabled stationary ordering yet."
-                      : closedMsg}
+                    ? "You do not have stationary ordering access. Contact an administrator."
+                    : !s.hasBranch
+                      ? "Your account has stationary ordering access, but it is not linked to a branch. Contact an administrator to link a branch before placing orders."
+                      : !s.enabled
+                        ? "The administrator has not enabled stationary ordering yet."
+                        : closedMsg}
                 </p>
                 {myOrdersList.length > 0 && (
                   <button

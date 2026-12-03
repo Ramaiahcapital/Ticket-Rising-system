@@ -67,6 +67,20 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
           utils.notification.list.invalidate();
         }
       )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "user_permissions" },
+        () => {
+          utils.auth.me.invalidate();
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "profiles" },
+        () => {
+          utils.auth.me.invalidate();
+        }
+      )
       .subscribe();
 
     return () => {

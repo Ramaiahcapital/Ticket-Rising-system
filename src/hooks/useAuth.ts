@@ -64,7 +64,8 @@ export function useAuth() {
 
   const { data: user, isLoading } = trpc.auth.me.useQuery(undefined, {
     retry: false,
-    staleTime: 1000 * 60 * 5,
+    staleTime: 30_000,
+    refetchOnWindowFocus: true,
   });
 
   const logoutMutation = trpc.auth.logout.useMutation({
