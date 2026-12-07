@@ -53,7 +53,8 @@ export function OrderDetailsModal({
   const approved = !!order?.clusterApprovedAt && order?.status !== "cancelled";
   const orderedItemIds = new Set((order?.items ?? []).map((li: any) => li.itemId));
   const available = (availableItems ?? []).filter(i => !orderedItemIds.has(i.id));
-  const addTarget = available.find(i => i.id === addItemId) ?? available[0];
+  const filteredAvailable = available.filter(i => !addSearch || i.name.toLowerCase().includes(addSearch.toLowerCase()));
+  const addTarget = filteredAvailable.find(i => i.id === addItemId) ?? available.find(i => i.id === addItemId) ?? filteredAvailable[0] ?? available[0];
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
@@ -171,7 +172,15 @@ export function OrderDetailsModal({
                       type="text"
                       placeholder="Search items..."
                       value={addSearch}
-                      onChange={e => setAddSearch(e.target.value)}
+                      onChange={e => {
+                        const next = e.target.value;
+                        setAddSearch(next);
+                        const nextFiltered = available.filter(i => !next || i.name.toLowerCase().includes(next.toLowerCase()));
+                        if (!nextFiltered.some(i => i.id === addItemId)) {
+                          setAddItemId(nextFiltered[0]?.id ?? "");
+                        }
+                        setAddQty(1);
+                      }}
                       className="w-full pl-9 pr-3 py-2 border border-gray-300 rounded-lg text-sm focus:border-red-500 focus:ring-1 focus:ring-red-500/20 outline-none"
                     />
                   </div>
@@ -181,7 +190,7 @@ export function OrderDetailsModal({
                       onChange={e => { setAddItemId(e.target.value); setAddQty(1); }}
                       className="flex-1 px-2 py-2 border border-gray-300 rounded-lg text-sm bg-white focus:border-red-500 outline-none"
                     >
-                      {available.filter(i => !addSearch || i.name.toLowerCase().includes(addSearch.toLowerCase())).map(i => (
+                      {filteredAvailable.map(i => (
                         <option key={i.id} value={i.id} disabled={i.threshold > 0 && i.remaining <= 0}>
                           {i.name}{i.threshold > 0 ? ` (max ${i.remaining} more)` : ""}
                         </option>
@@ -200,8 +209,8 @@ export function OrderDetailsModal({
                     className="w-20 px-2 py-2 border border-gray-300 rounded-lg text-sm"
                   />
                   <button
-                    onClick={() => { onAddItem(addTarget.id, addQty); setAddQty(1); }}
-                    disabled={addPending || (addTarget?.threshold ?? 0) > 0 && (addTarget?.remaining ?? 0) <= 0}
+                    onClick={() => { if (addTarget) { onAddItem(addTarget.id, addQty); setAddQty(1); } }}
+                    disabled={!addTarget || addPending || ((addTarget?.threshold ?? 0) > 0 && (addTarget?.remaining ?? 0) <= 0)}
                     className="px-3 py-2 bg-red-600 text-white text-sm rounded-lg hover:bg-red-700 disabled:opacity-50 flex items-center gap-1"
                   >
                     {addPending ? <Loader2 className="w-4 h-4 animate-spin" /> : null} Add
