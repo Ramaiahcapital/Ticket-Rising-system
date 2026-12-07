@@ -25,12 +25,6 @@ export default function StationaryPortal() {
     { enabled: canLoadItems }
   );
   const myOrders = trpc.stationary.myOrders.useQuery();
-  const viewOrder = (myOrders.data ?? []).find((o: any) => o.id === viewOrderId) ?? null;
-  const modalBranchId = !status.data?.hasBranch ? (viewOrder?.branchId as string | undefined) : undefined;
-  const modalItems = trpc.stationary.getOrderableItems.useQuery(
-    modalBranchId ? { branchId: modalBranchId } : undefined,
-    { enabled: !!viewOrder && viewOrder.status === "pending" && !!status.data?.roleAllowed && (!!status.data?.hasBranch || !!modalBranchId) }
-  );
   const placeOrder = trpc.stationary.placeOrder.useMutation({
     onSuccess: (res) => {
       setCart({});
@@ -88,6 +82,12 @@ export default function StationaryPortal() {
   const [view, setView] = useState<"ordering" | "orders">("ordering");
 
   const myOrdersList: any[] = myOrders.data ?? [];
+  const viewOrder = myOrdersList.find((o: any) => o.id === viewOrderId) ?? null;
+  const modalBranchId = !status.data?.hasBranch ? (viewOrder?.branchId as string | undefined) : undefined;
+  const modalItems = trpc.stationary.getOrderableItems.useQuery(
+    modalBranchId ? { branchId: modalBranchId } : undefined,
+    { enabled: !!viewOrder && viewOrder.status === "pending" && !!status.data?.roleAllowed && (!!status.data?.hasBranch || !!modalBranchId) }
+  );
 
   // One order per branch per window (server enforces). For branch-linked users, block early in UI.
   const windowStart = status.data?.windowOpenAt ?? "1970-01-01";
