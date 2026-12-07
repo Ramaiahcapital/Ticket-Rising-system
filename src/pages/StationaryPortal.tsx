@@ -15,7 +15,15 @@ const STATUS_META: Record<string, { label: string; cls: string }> = {
 export default function StationaryPortal() {
   const utils = trpc.useUtils();
   const status = trpc.stationary.getPortalStatus.useQuery();
-  const { data: items, isLoading, error: itemsError } = trpc.stationary.getOrderableItems.useQuery(undefined, { enabled: !!status.data?.canOrder });
+  const [selectedBranchId, setSelectedBranchId] = useState("");
+  const needsBranchSelection = !!status.data?.needsBranchSelection;
+  const branches = trpc.stationary.listOrderBranches.useQuery(undefined, { enabled: needsBranchSelection && !!status.data?.roleAllowed });
+  const effectiveBranchId = status.data?.hasBranch ? undefined : (selectedBranchId || undefined);
+  const canLoadItems = !!status.data?.canOrder && (!!status.data?.hasBranch || !!selectedBranchId);
+  const { data: items, isLoading, error: itemsError } = trpc.stationary.getOrderableItems.useQuery(
+    effectiveBranchId ? { branchId: effectiveBranchId } : undefined,
+    { enabled: canLoadItems }
+  );
   const myOrders = trpc.stationary.myOrders.useQuery();
   const placeOrder = trpc.stationary.placeOrder.useMutation({
     onSuccess: (res) => {
@@ -76,9 +84,9 @@ export default function StationaryPortal() {
   const myOrdersList: any[] = myOrders.data ?? [];
   const viewOrder = myOrdersList.find((o: any) => o.id === viewOrderId) ?? null;
 
-  // One order per branch per window: block if an order already exists for this window.
+  // One order per branch per window (server enforces). For branch-linked users, block early in UI.
   const windowStart = status.data?.windowOpenAt ?? "1970-01-01";
-  const alreadyOrdered = (myOrders.data ?? []).some((o: { createdAt?: string; status?: string }) => (o.createdAt ?? "") >= windowStart && o.status !== "cancelled");
+  const alreadyOrdered = !needsBranchSelection && (myOrders.data ?? []).some((o: { createdAt?: string; status?: string }) => (o.createdAt ?? "") >= windowStart && o.status !== "cancelled");
 
   if (status.isLoading) {
     return <div className="flex justify-center py-20"><Loader2 className="w-8 h-8 animate-spin text-red-600" /></div>;
@@ -139,7 +147,11 @@ export default function StationaryPortal() {
   };
 
   const confirmOrder = () => {
-    placeOrder.mutate({ items: cartItems.map(([itemId, quantity]) => ({ itemId, quantity })), orderDate });
+    placeOrder.mutate({
+      items: cartItems.map(([itemId, quantity]) => ({ itemId, quantity })),
+      orderDate,
+      ...(effectiveBranchId ? { branchId: effectiveBranchId } : {}),
+    });
   };
 
   return (
@@ -181,7 +193,7 @@ export default function StationaryPortal() {
           {!canOrderNow ? (
             <div className="bg-white rounded-xl border border-gray-200">
               <div className="flex flex-col items-center justify-center py-16 text-center">
-                {!s.roleAllowed || !s.hasBranch
+                {!s.roleAllowed
                   ? <XCircle className="w-10 h-10 text-gray-300" />
                   : !s.enabled
                     ? <XCircle className="w-10 h-10 text-gray-300" />
@@ -189,20 +201,16 @@ export default function StationaryPortal() {
                 <h2 className="mt-3 text-lg font-semibold text-gray-700">
                   {!s.roleAllowed
                     ? "Stationary ordering not available"
-                    : !s.hasBranch
-                      ? "Branch not linked"
-                      : !s.enabled
-                        ? "Stationary portal is disabled"
-                        : "Ordering window is closed"}
+                    : !s.enabled
+                      ? "Stationary portal is disabled"
+                      : "Ordering window is closed"}
                 </h2>
                 <p className="text-sm text-gray-500 mt-1 max-w-sm">
                   {!s.roleAllowed
                     ? "You do not have stationary ordering access. Contact an administrator."
-                    : !s.hasBranch
-                      ? "Your account has stationary ordering access, but it is not linked to a branch. Contact an administrator to link a branch before placing orders."
-                      : !s.enabled
-                        ? "The administrator has not enabled stationary ordering yet."
-                        : closedMsg}
+                    : !s.enabled
+                      ? "The administrator has not enabled stationary ordering yet."
+                      : closedMsg}
                 </p>
                 {myOrdersList.length > 0 && (
                   <button
@@ -221,6 +229,22 @@ export default function StationaryPortal() {
                 <div className="p-4 border-b border-gray-200">
                   <h3 className="font-semibold text-gray-800 flex items-center gap-2"><Package className="w-4 h-4" /> Available Items</h3>
                   <p className="text-xs text-gray-500 mt-1">Threshold = max quantity per branch for this order window.</p>
+                  {needsBranchSelection && (
+                    <div className="mt-3">
+                      <label className="block text-xs font-medium text-gray-700 mb-1">Order for branch</label>
+                      <select
+                        value={selectedBranchId}
+                        onChange={(e) => { setSelectedBranchId(e.target.value); setCart({}); setError(null); }}
+                        className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white focus:border-red-500 focus:ring-1 focus:ring-red-500/20 outline-none"
+                      >
+                        <option value="">Select a branch…</option>
+                        {(branches.data ?? []).map((b: any) => (
+                          <option key={b.id} value={b.id}>{b.branchName}{b.branchCode ? ` (${b.branchCode})` : ""}</option>
+                        ))}
+                      </select>
+                      {!selectedBranchId && <p className="text-xs text-amber-700 mt-1">Select a branch to load items and place an order.</p>}
+                    </div>
+                  )}
                   <div className="relative mt-3">
                     <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
                     <input
@@ -232,7 +256,9 @@ export default function StationaryPortal() {
                     />
                   </div>
                 </div>
-                {isLoading ? (
+                {needsBranchSelection && !selectedBranchId ? (
+                  <div className="p-8 text-center text-gray-400 text-sm">Select a branch to view available items.</div>
+                ) : isLoading ? (
                   <div className="p-8 text-center text-gray-400 text-sm">Loading…</div>
                 ) : itemsError ? (
                   <div className="p-8 text-center text-red-600 text-sm">{itemsError.message || "Failed to load stationary items."}</div>

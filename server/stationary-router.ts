@@ -280,9 +280,9 @@ export const stationaryRouter = createRouter({
     }),
 
   // ---------------- Portal access check ----------------
-  // Returns whether the current user can currently order + the active window.
-  // Access is permission-driven (Users & Access). Placing orders also requires
-  // a linked branch because stationary orders are stored per branch.
+  // Access is permission-driven (Users & Access). Users linked to a branch can
+  // order for that branch; users without a branch (e.g. transfer users granted
+  // permission) can order by selecting a branch in the portal.
   getPortalStatus: authedQuery.query(async ({ ctx }) => {
     const supabase = getSupabaseAdmin();
     const settings = await getPortalSettings(supabase);
@@ -291,12 +291,13 @@ export const stationaryRouter = createRouter({
     const allowedRoles = ((settings?.allowedRoles as unknown) ?? []) as string[];
     const roleAllowed = !!ctx.permissions?.stationary_order;
     const hasBranch = !!(ctx.user as any).branchId;
-    const canOrder = enabled && inWindow && roleAllowed && hasBranch;
+    const canOrder = enabled && inWindow && roleAllowed;
     return {
       enabled,
       inWindow,
       roleAllowed,
       hasBranch,
+      needsBranchSelection: roleAllowed && !hasBranch,
       canOrder,
       windowOpenAt: settings?.windowOpenAt ?? null,
       windowCloseAt: settings?.windowCloseAt ?? null,
@@ -304,15 +305,37 @@ export const stationaryRouter = createRouter({
     };
   }),
 
+  // Branch list for users who have ordering permission but no linked branch.
+  listOrderBranches: authedQuery.query(async ({ ctx }) => {
+    if (!ctx.permissions?.stationary_order) {
+      throw new Error("You do not have stationary ordering access. Contact an administrator.");
+    }
+    const supabase = getSupabaseAdmin();
+    const { data, error } = await supabase
+      .from("branches")
+      .select("id, name, code")
+      .eq("isActive", true)
+      .order("name", { ascending: true });
+    if (error) throw new Error(error.message);
+    return (data ?? []).map((b) => ({ id: b.id, branchName: b.name, branchCode: b.code }));
+  }),
+
   // ---------------- Items available to order (with remaining quota) ----------------
-  getOrderableItems: authedQuery.query(async ({ ctx }) => {
+  getOrderableItems: authedQuery
+    .input(z.object({ branchId: z.string().optional() }).optional())
+    .query(async ({ ctx, input }) => {
     const supabase = getSupabaseAdmin();
     if (!ctx.permissions?.stationary_order) {
       throw new Error("You do not have stationary ordering access. Contact an administrator.");
     }
-    const branchId = (ctx.user as any).branchId as string | null | undefined;
+    const ownBranchId = (ctx.user as any).branchId as string | null | undefined;
+    const branchId = ownBranchId || input?.branchId;
     if (!branchId) {
-      throw new Error("Your account is not linked to a branch. Contact an administrator to link a branch before ordering stationary.");
+      throw new Error("Select a branch to order stationary for.");
+    }
+    if (!ownBranchId) {
+      const { data: branch } = await supabase.from("branches").select("id").eq("id", branchId as string).eq("isActive", true).maybeSingle();
+      if (!branch) throw new Error("Selected branch was not found.");
     }
 
     const { data: items, error } = await supabase
@@ -365,10 +388,11 @@ export const stationaryRouter = createRouter({
     });
   }),
 
-  // ---------------- Branch: place an order ----------------
+  // ---------------- Place an order ----------------
   placeOrder: authedQuery
     .input(
       z.object({
+        branchId: z.string().optional(),
         items: z
           .array(z.object({ itemId: z.string(), quantity: z.number().int().min(1) }))
           .min(1),
@@ -380,9 +404,14 @@ export const stationaryRouter = createRouter({
       if (!ctx.permissions?.stationary_order) {
         throw new Error("You do not have stationary ordering access. Contact an administrator.");
       }
-      const branchId = (ctx.user as any).branchId as string | null | undefined;
+      const ownBranchId = (ctx.user as any).branchId as string | null | undefined;
+      const branchId = ownBranchId || input.branchId;
       if (!branchId) {
-        throw new Error("Your account is not linked to a branch. Contact an administrator to link a branch before ordering stationary.");
+        throw new Error("Select a branch to order stationary for.");
+      }
+      if (!ownBranchId) {
+        const { data: branch } = await supabase.from("branches").select("id, name").eq("id", branchId as string).eq("isActive", true).maybeSingle();
+        if (!branch) throw new Error("Selected branch was not found.");
       }
 
       const settings = await getPortalSettings(supabase);
@@ -402,7 +431,8 @@ export const stationaryRouter = createRouter({
         if (!(item.isActive ?? true)) throw new Error(`Item ${item.name} is not active`);
       }
 
-      // Resolve cluster from branch profile
+      // Resolve cluster from acting profile (branch users). For transfer users
+      // without a profile cluster, keep null and route notifications to admins.
       const { data: branchProfile } = await supabase
         .from("profiles")
         .select("clusterId")
@@ -551,7 +581,7 @@ export const stationaryRouter = createRouter({
       const { data: branchInfo } = await supabase
         .from("branches")
         .select("name, code")
-        .eq("id", branchId)
+        .eq("id", branchId as string)
         .maybeSingle();
       const branchLabelN = branchInfo?.name || "Branch";
       const branchCodeN = branchInfo?.code || "";
@@ -569,12 +599,12 @@ export const stationaryRouter = createRouter({
     const supabase = getSupabaseAdmin();
     if (!ctx.permissions?.stationary_order) return [];
     const branchId = (ctx.user as any).branchId as string | null | undefined;
-    if (!branchId) return [];
-    const { data, error } = (await supabase
+    let query = supabase
       .from("stationary_orders")
       .select("*, stationary_order_items(*, stationary_items(name, unit, threshold))")
-      .eq("branchId", branchId)
-      .order("createdAt", { ascending: false })) as any;
+      .order("createdAt", { ascending: false }) as any;
+    query = branchId ? query.eq("branchId", branchId) : query.eq("createdBy", ctx.user.id);
+    const { data, error } = await query;
     if (error) throw new Error(error.message);
 
     const branchIds: string[] = Array.from(new Set((data ?? []).map((o: any) => o.branchId)));
@@ -618,15 +648,15 @@ export const stationaryRouter = createRouter({
       const supabase = getSupabaseAdmin();
       if (!ctx.permissions?.stationary_order) throw new Error("You do not have stationary ordering access.");
       const branchId = (ctx.user as any).branchId as string | null | undefined;
-      if (!branchId) throw new Error("Your account is not linked to a branch.");
 
       const { data: order, error: oErr } = await supabase
         .from("stationary_orders")
-        .select("id, branchId, clusterId, orderDate, createdAt, status")
+        .select("id, branchId, createdBy, clusterId, orderDate, createdAt, status")
         .eq("id", input.orderId)
         .single();
       if (oErr || !order) throw new Error("Order not found");
-      if (order.branchId !== branchId) throw new Error("Order does not belong to your branch");
+      const isOwner = order.branchId === branchId || (order as any).createdBy === ctx.user.id;
+      if (!isOwner) throw new Error("You do not have access to this order.");
       if (order.status !== "dispatched") throw new Error("Order can only be marked as received after it is dispatched");
 
       const { error } = await supabase.from("stationary_orders").update({ status: "received" }).eq("id", input.orderId);
@@ -710,7 +740,6 @@ export const stationaryRouter = createRouter({
       const supabase = getSupabaseAdmin();
       if (!ctx.permissions?.stationary_order) throw new Error("You do not have stationary ordering access.");
       const branchId = (ctx.user as any).branchId as string | null | undefined;
-      if (!branchId) throw new Error("Your account is not linked to a branch.");
 
       const { data: li, error: liErr } = await supabase
         .from("stationary_order_items")
@@ -721,11 +750,12 @@ export const stationaryRouter = createRouter({
 
       const { data: order } = await supabase
         .from("stationary_orders")
-        .select("branchId, status, clusterId, clusterApprovedAt")
+        .select("branchId, createdBy, status, clusterId, clusterApprovedAt")
         .eq("id", li.orderId)
         .single();
       if (!order) throw new Error("Order not found");
-      if (order.branchId !== branchId) throw new Error("Order does not belong to your branch");
+      const isOwner = order.branchId === branchId || (order as any).createdBy === ctx.user.id;
+      if (!isOwner) throw new Error("You do not have access to this order.");
       if (order.status !== "pending") throw new Error("Order can only be edited while it is pending");
 
       const { data: item } = await supabase
@@ -769,7 +799,6 @@ export const stationaryRouter = createRouter({
       const supabase = getSupabaseAdmin();
       if (!ctx.permissions?.stationary_order) throw new Error("You do not have stationary ordering access.");
       const branchId = (ctx.user as any).branchId as string | null | undefined;
-      if (!branchId) throw new Error("Your account is not linked to a branch.");
 
       const { data: li, error: liErr } = await supabase
         .from("stationary_order_items")
@@ -780,11 +809,12 @@ export const stationaryRouter = createRouter({
 
       const { data: order } = await supabase
         .from("stationary_orders")
-        .select("branchId, status, clusterId, clusterApprovedAt")
+        .select("branchId, createdBy, status, clusterId, clusterApprovedAt")
         .eq("id", li.orderId)
         .single();
       if (!order) throw new Error("Order not found");
-      if (order.branchId !== branchId) throw new Error("Order does not belong to your branch");
+      const isOwner = order.branchId === branchId || (order as any).createdBy === ctx.user.id;
+      if (!isOwner) throw new Error("You do not have access to this order.");
       if (order.status !== "pending") throw new Error("Order can only be edited while it is pending");
 
       const { data: item } = await supabase
@@ -820,15 +850,15 @@ export const stationaryRouter = createRouter({
       const supabase = getSupabaseAdmin();
       if (!ctx.permissions?.stationary_order) throw new Error("You do not have stationary ordering access.");
       const branchId = (ctx.user as any).branchId as string | null | undefined;
-      if (!branchId) throw new Error("Your account is not linked to a branch.");
 
       const { data: order, error: oErr } = await supabase
         .from("stationary_orders")
-        .select("id, branchId, status, clusterId, clusterApprovedAt")
+        .select("id, branchId, createdBy, status, clusterId, clusterApprovedAt")
         .eq("id", input.orderId)
         .single();
       if (oErr || !order) throw new Error("Order not found");
-      if (order.branchId !== branchId) throw new Error("Order does not belong to your branch");
+      const isOwner = order.branchId === branchId || (order as any).createdBy === ctx.user.id;
+      if (!isOwner) throw new Error("You do not have access to this order.");
       if (order.status !== "pending") throw new Error("Order can only be edited while it is pending");
 
       const { data: item, error: iErr } = await supabase
@@ -882,15 +912,15 @@ export const stationaryRouter = createRouter({
       const supabase = getSupabaseAdmin();
       if (!ctx.permissions?.stationary_order) throw new Error("You do not have stationary ordering access.");
       const branchId = (ctx.user as any).branchId as string | null | undefined;
-      if (!branchId) throw new Error("Your account is not linked to a branch.");
 
       const { data: order, error: oErr } = await supabase
         .from("stationary_orders")
-        .select("id, branchId, clusterId, status")
+        .select("id, branchId, createdBy, clusterId, status")
         .eq("id", input.orderId)
         .single();
       if (oErr || !order) throw new Error("Order not found");
-      if (order.branchId !== branchId) throw new Error("Order does not belong to your branch");
+      const isOwner = order.branchId === branchId || (order as any).createdBy === ctx.user.id;
+      if (!isOwner) throw new Error("You do not have access to this order.");
       if (order.status !== "pending") throw new Error("Only pending orders can be cancelled");
 
       const { error } = await supabase.from("stationary_orders").update({ status: "cancelled" }).eq("id", input.orderId);
@@ -898,7 +928,7 @@ export const stationaryRouter = createRouter({
 
       // In-app notifications: admins + cluster
       try {
-        const branchInfo = await supabase.from("branches").select("name, code").eq("id", branchId).maybeSingle();
+        const branchInfo = await supabase.from("branches").select("name, code").eq("id", order.branchId).maybeSingle();
         const branchLabelN = branchInfo.data?.name || "Branch";
         const branchCodeN = branchInfo.data?.code || "";
         const notifMessage = `Stationary order from ${branchLabelN}${branchCodeN ? ` (${branchCodeN})` : ""} was cancelled by the branch.`;
