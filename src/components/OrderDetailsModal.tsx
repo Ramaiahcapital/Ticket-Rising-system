@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { X, CheckCircle2, XCircle, Trash2, Loader2, Package, Search } from "lucide-react";
 
 interface OrderDetailsModalProps {
@@ -54,7 +54,17 @@ export function OrderDetailsModal({
   const orderedItemIds = new Set((order?.items ?? []).map((li: any) => li.itemId));
   const available = (availableItems ?? []).filter(i => !orderedItemIds.has(i.id));
   const filteredAvailable = available.filter(i => !addSearch || i.name.toLowerCase().includes(addSearch.toLowerCase()));
-  const addTarget = filteredAvailable.find(i => i.id === addItemId) ?? available.find(i => i.id === addItemId) ?? filteredAvailable[0] ?? available[0];
+  const addTarget = filteredAvailable.find(i => i.id === addItemId) ?? null;
+
+  useEffect(() => {
+    if (filteredAvailable.length === 0) {
+      if (addItemId !== "") setAddItemId("");
+      return;
+    }
+    if (!filteredAvailable.some(i => i.id === addItemId)) {
+      setAddItemId(filteredAvailable[0].id);
+    }
+  }, [addItemId, addSearch, order?.id, availableItems?.length]);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
@@ -173,12 +183,7 @@ export function OrderDetailsModal({
                       placeholder="Search items..."
                       value={addSearch}
                       onChange={e => {
-                        const next = e.target.value;
-                        setAddSearch(next);
-                        const nextFiltered = available.filter(i => !next || i.name.toLowerCase().includes(next.toLowerCase()));
-                        if (!nextFiltered.some(i => i.id === addItemId)) {
-                          setAddItemId(nextFiltered[0]?.id ?? "");
-                        }
+                        setAddSearch(e.target.value);
                         setAddQty(1);
                       }}
                       className="w-full pl-9 pr-3 py-2 border border-gray-300 rounded-lg text-sm focus:border-red-500 focus:ring-1 focus:ring-red-500/20 outline-none"
@@ -186,7 +191,7 @@ export function OrderDetailsModal({
                   </div>
                   <div className="flex items-center gap-2">
                     <select
-                      value={addTarget?.id ?? ""}
+                      value={addItemId}
                       onChange={e => { setAddItemId(e.target.value); setAddQty(1); }}
                       className="flex-1 px-2 py-2 border border-gray-300 rounded-lg text-sm bg-white focus:border-red-500 outline-none"
                     >
