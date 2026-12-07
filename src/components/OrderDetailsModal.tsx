@@ -22,6 +22,7 @@ interface OrderDetailsModalProps {
   cancelPending?: boolean;
   onAddItem?: (itemId: string, quantity: number) => void;
   availableItems?: { id: string; name: string; unit?: string | null; threshold: number; remaining: number }[];
+  itemsLoading?: boolean;
   addPending?: boolean;
 }
 
@@ -42,6 +43,7 @@ export function OrderDetailsModal({
   cancelPending,
   onAddItem,
   availableItems,
+  itemsLoading,
   addPending,
 }: OrderDetailsModalProps) {
   const [editing, setEditing] = useState<{ itemId: string; qty: number } | null>(null);
@@ -172,7 +174,9 @@ export function OrderDetailsModal({
           {mode === "branch" && canEdit && onAddItem && (
             <div className="border-t border-dashed border-gray-200 pt-4 mt-4">
               <p className="text-sm font-semibold text-gray-700 mb-2">Add Item</p>
-              {available.length === 0 ? (
+              {itemsLoading ? (
+                <p className="text-xs text-gray-400">Loading items…</p>
+              ) : available.length === 0 ? (
                 <p className="text-xs text-gray-400">No items available to add.</p>
               ) : (
                 <>

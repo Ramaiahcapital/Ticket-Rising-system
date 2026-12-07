@@ -83,10 +83,10 @@ export default function StationaryPortal() {
 
   const myOrdersList: any[] = myOrders.data ?? [];
   const viewOrder = myOrdersList.find((o: any) => o.id === viewOrderId) ?? null;
-  const modalBranchId = !status.data?.hasBranch ? (viewOrder?.branchId as string | undefined) : undefined;
+  const modalBranchId = status.data?.hasBranch ? undefined : ((viewOrder?.branchId as string | undefined) ?? undefined);
   const modalItems = trpc.stationary.getOrderableItems.useQuery(
     modalBranchId ? { branchId: modalBranchId } : undefined,
-    { enabled: !!viewOrder && viewOrder.status === "pending" && !!status.data?.roleAllowed && (!!status.data?.hasBranch || !!modalBranchId) }
+    { enabled: !!viewOrder && viewOrder.status === "pending" && status.data?.roleAllowed !== false && (status.data?.hasBranch === true || !!modalBranchId || status.data === undefined) }
   );
 
   // One order per branch per window (server enforces). For branch-linked users, block early in UI.
@@ -403,6 +403,7 @@ export default function StationaryPortal() {
           cancelPending={cancelOrder.isPending}
           onAddItem={(itemId, quantity) => addItem.mutate({ orderId: viewOrder.id, itemId, quantity })}
           availableItems={(modalItems.data ?? items ?? []) as any}
+          itemsLoading={modalItems.isLoading || modalItems.isFetching || (!!viewOrder && viewOrder.status === "pending" && status.isLoading)}
           addPending={addItem.isPending}
         />
       )}
