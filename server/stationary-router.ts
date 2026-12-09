@@ -320,6 +320,314 @@ export const stationaryRouter = createRouter({
     return (data ?? []).map((b) => ({ id: b.id, branchName: b.name, branchCode: b.code }));
   }),
 
+  // ---------------- Delegate (on-behalf) ordering ----------------
+  myDelegateBranches: authedQuery.query(async ({ ctx }) => {
+    if (!ctx.permissions?.stationary_order_on_behalf) return [];
+    const supabase = getSupabaseAdmin();
+    const { data, error } = await (supabase as any)
+      .from("user_stationary_delegate_branches")
+      .select("branchId, branches(id, name, code, isActive)")
+      .eq("userId", ctx.user.id);
+    if (error) {
+      const msg = String((error as any).message || "");
+      if (msg.includes("user_stationary_delegate_branches") && (msg.includes("schema cache") || msg.includes("does not exist") || msg.includes("relation"))) return [];
+      throw new Error(error.message);
+    }
+    return (data ?? [])
+      .map((r: any) => r.branches)
+      .filter((b: any) => b && b.isActive !== false)
+      .map((b: any) => ({ id: b.id, branchName: b.name, branchCode: b.code }))
+      .sort((a: any, b: any) => String(a.branchName || "").localeCompare(String(b.branchName || "")));
+  }),
+
+  getDelegateOrderableItems: authedQuery
+    .input(z.object({ branchId: z.string() }))
+    .query(async ({ ctx, input }) => {
+      const supabase = getSupabaseAdmin();
+      if (!ctx.permissions?.stationary_order_on_behalf) {
+        throw new Error("You do not have all-branch stationary ordering access.");
+      }
+      const { data: allowed, error: allowedErr } = await (supabase as any)
+        .from("user_stationary_delegate_branches")
+        .select("branchId")
+        .eq("userId", ctx.user.id)
+        .eq("branchId", input.branchId)
+        .maybeSingle();
+      if (allowedErr) {
+        const msg = String((allowedErr as any).message || "");
+        if (msg.includes("user_stationary_delegate_branches") && (msg.includes("schema cache") || msg.includes("does not exist") || msg.includes("relation"))) {
+          throw new Error("All-branch stationary ordering is not configured yet. Ask an administrator to run the delegate-branches SQL migration.");
+        }
+        throw new Error(allowedErr.message);
+      }
+      if (!allowed) throw new Error("You are not allowed to order stationary for this branch.");
+
+      const { data: items, error } = await supabase
+        .from("stationary_items")
+        .select("*")
+        .eq("isActive", true)
+        .order("name", { ascending: true });
+      if (error) throw new Error(error.message);
+
+      const settings = await getPortalSettings(supabase);
+      const orderedSince = settings?.windowOpenAt ?? "1970-01-01";
+      const { data: branchOrders } = await supabase
+        .from("stationary_orders")
+        .select("id")
+        .eq("branchId", input.branchId)
+        .neq("status", "cancelled")
+        .gte("createdAt", orderedSince);
+
+      const orderIds = (branchOrders ?? []).map((o: any) => o.id);
+      let orderedItems: Record<string, number> = {};
+      if (orderIds.length > 0) {
+        const { data: lineItems } = await supabase
+          .from("stationary_order_items")
+          .select("itemId, quantity")
+          .in("orderId", orderIds);
+        for (const li of lineItems ?? []) {
+          orderedItems[(li as any).itemId] = (orderedItems[(li as any).itemId] ?? 0) + (li as any).quantity;
+        }
+      }
+
+      return (items ?? []).map((i: any) => {
+        const ordered = orderedItems[i.id] ?? 0;
+        const threshold = i.threshold ?? 0;
+        const remaining = Math.max(0, threshold - ordered);
+        return {
+          id: i.id,
+          name: i.name,
+          description: i.description,
+          unit: i.unit,
+          price: i.price ?? 0,
+          threshold,
+          ordered,
+          remaining,
+        };
+      });
+    }),
+
+  placeDelegateOrder: authedQuery
+    .input(z.object({
+      branchId: z.string(),
+      items: z.array(z.object({ itemId: z.string(), quantity: z.number().int().min(1) })).min(1),
+      orderDate: z.string().optional(),
+    }))
+    .mutation(async ({ ctx, input }) => {
+      const supabase = getSupabaseAdmin();
+      if (!ctx.permissions?.stationary_order_on_behalf) {
+        throw new Error("You do not have all-branch stationary ordering access.");
+      }
+      const { data: allowed, error: allowedErr } = await (supabase as any)
+        .from("user_stationary_delegate_branches")
+        .select("branchId")
+        .eq("userId", ctx.user.id)
+        .eq("branchId", input.branchId)
+        .maybeSingle();
+      if (allowedErr) {
+        const msg = String((allowedErr as any).message || "");
+        if (msg.includes("user_stationary_delegate_branches") && (msg.includes("schema cache") || msg.includes("does not exist") || msg.includes("relation"))) {
+          throw new Error("All-branch stationary ordering is not configured yet. Ask an administrator to run the delegate-branches SQL migration.");
+        }
+        throw new Error(allowedErr.message);
+      }
+      if (!allowed) throw new Error("You are not allowed to order stationary for this branch.");
+
+      const { data: branch } = await supabase.from("branches").select("id, name").eq("id", input.branchId).eq("isActive", true).maybeSingle();
+      if (!branch) throw new Error("Selected branch was not found.");
+
+      const settings = await getPortalSettings(supabase);
+      if (!(settings?.enabled ?? false)) throw new Error("Stationary portal is disabled");
+      if (!nowWindowOpen(settings)) throw new Error("Stationary portal ordering window is closed");
+
+      const { data: items, error } = await supabase
+        .from("stationary_items")
+        .select("*")
+        .in("id", input.items.map((it) => it.itemId));
+      if (error) throw new Error(error.message);
+      const itemMap = new Map((items ?? []).map((i: any) => [i.id, i]));
+      for (const it of input.items) {
+        const item: any = itemMap.get(it.itemId);
+        if (!item) throw new Error("Unknown item");
+        if (!(item.isActive ?? true)) throw new Error(`Item ${item.name} is not active`);
+      }
+
+      // Enforce per-branch threshold within the current window
+      const orderedSince = settings?.windowOpenAt ?? "1970-01-01";
+      const { data: existingOrders } = await supabase
+        .from("stationary_orders")
+        .select("id")
+        .eq("branchId", input.branchId)
+        .neq("status", "cancelled")
+        .gte("createdAt", orderedSince);
+      const orderIds = (existingOrders ?? []).map((o: any) => o.id);
+      let orderedItems: Record<string, number> = {};
+      if (orderIds.length > 0) {
+        const { data: lineItems } = await supabase
+          .from("stationary_order_items")
+          .select("itemId, quantity")
+          .in("orderId", orderIds);
+        for (const li of lineItems ?? []) {
+          orderedItems[(li as any).itemId] = (orderedItems[(li as any).itemId] ?? 0) + (li as any).quantity;
+        }
+      }
+      for (const it of input.items) {
+        const item: any = itemMap.get(it.itemId);
+        const threshold = item?.threshold ?? 0;
+        if (threshold > 0) {
+          const already = orderedItems[it.itemId] ?? 0;
+          if (already + it.quantity > threshold) {
+            throw new Error(`"${item.name}" exceeds the allowed quantity for this window. Remaining: ${Math.max(0, threshold - already)}.`);
+          }
+        }
+      }
+
+      // Find cluster for this branch (from any branch profile in that branch)
+      const { data: branchProfile } = await supabase
+        .from("profiles")
+        .select("clusterId")
+        .eq("branchId", input.branchId)
+        .eq("role", "branch")
+        .not("clusterId", "is", null)
+        .limit(1)
+        .maybeSingle();
+      const clusterId = (branchProfile as any)?.clusterId ?? null;
+
+      const orderDate = input.orderDate || new Date().toISOString().slice(0, 10);
+      const { data: order, error: oErr } = await supabase
+        .from("stationary_orders")
+        .insert({
+          branchId: input.branchId,
+          clusterId,
+          createdBy: ctx.user.id,
+          status: "pending",
+          orderDate,
+        })
+        .select("id")
+        .single();
+      if (oErr || !order) throw new Error(oErr?.message || "Failed to create order");
+
+      const rows = input.items.map((it) => {
+        const item: any = itemMap.get(it.itemId);
+        return {
+          orderId: order.id,
+          itemId: it.itemId,
+          quantity: it.quantity,
+          unitPrice: item?.price ?? 0,
+        };
+      });
+      const { error: liErr } = await supabase.from("stationary_order_items").insert(rows);
+      if (liErr) throw new Error(liErr.message);
+
+      const emailStatus = { sent: 0, failed: 0, errors: [] as string[] };
+      // Notify cluster/admins similar to normal flow (best-effort)
+      try {
+        const branchLabel = (branch as any).name || "Branch";
+        if (clusterId) {
+          const { data: clusterUsers } = await supabase
+            .from("profiles")
+            .select("id, email")
+            .eq("clusterId", clusterId)
+            .eq("role", "cluster")
+            .eq("isActive", true);
+          const { data: sender } = await supabase.from("profiles").select("name, email").eq("id", ctx.user.id).maybeSingle();
+          if (clusterUsers?.length && sender?.email) {
+            const itemList = input.items.map((it: any) => {
+              const item: any = itemMap.get(it.itemId);
+              return `<tr><td style="padding:6px 8px;border-bottom:1px solid #eee;">${item?.name || it.itemId}</td><td style="padding:6px 8px;border-bottom:1px solid #eee;text-align:center;">${it.quantity}</td></tr>`;
+            }).join("");
+            for (const cu of clusterUsers as any[]) {
+              await sendEmailTally(emailStatus, ctx.user.id, cu.email, `New Stationary Order from ${branchLabel}`,
+                `<div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;">
+                    <h2 style="color:#DC2626;">New Stationary Order (Placed on behalf)</h2>
+                    <table style="width:100%;border-collapse:collapse;">
+                      <tr><td style="padding:8px;font-weight:bold;border-bottom:1px solid #eee;">Branch</td><td style="padding:8px;border-bottom:1px solid #eee;">${branchLabel}</td></tr>
+                      <tr><td style="padding:8px;font-weight:bold;border-bottom:1px solid #eee;">Placed by</td><td style="padding:8px;border-bottom:1px solid #eee;">${(sender as any).name || (sender as any).email || "User"}</td></tr>
+                      <tr><td style="padding:8px;font-weight:bold;border-bottom:1px solid #eee;">Order Date</td><td style="padding:8px;border-bottom:1px solid #eee;">${orderDate}</td></tr>
+                    </table>
+                    <h3 style="margin-top:16px;">Items Ordered</h3>
+                    <table style="width:100%;border-collapse:collapse;border:1px solid #eee;">
+                      <thead><tr style="background:#f9fafb;"><th style="padding:6px 8px;text-align:left;border-bottom:2px solid #ddd;">Item</th><th style="padding:6px 8px;text-align:center;border-bottom:2px solid #ddd;">Qty</th></tr></thead>
+                      <tbody>${itemList}</tbody>
+                    </table>
+                    ${portalButton()}
+                  </div>`);
+            }
+          }
+        } else {
+          const recipients = await getStationaryAdminRecipients();
+          const { data: sender } = await supabase.from("profiles").select("name, email").eq("id", ctx.user.id).maybeSingle();
+          if (recipients.length && sender?.email) {
+            const itemList = input.items.map((it: any) => {
+              const item: any = itemMap.get(it.itemId);
+              return `<tr><td style="padding:6px 8px;border-bottom:1px solid #eee;">${item?.name || it.itemId}</td><td style="padding:6px 8px;border-bottom:1px solid #eee;text-align:center;">${it.quantity}</td></tr>`;
+            }).join("");
+            for (const recipient of recipients) {
+              await sendEmailTally(emailStatus, ctx.user.id, recipient.email, `New Stationary Order from ${branchLabel}`,
+                `<div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;">
+                    <h2 style="color:#DC2626;">New Stationary Order (Placed on behalf)</h2>
+                    <p>This order was placed on behalf of a branch by an authorized user.</p>
+                    <table style="width:100%;border-collapse:collapse;">
+                      <tr><td style="padding:8px;font-weight:bold;border-bottom:1px solid #eee;">Branch</td><td style="padding:8px;border-bottom:1px solid #eee;">${branchLabel}</td></tr>
+                      <tr><td style="padding:8px;font-weight:bold;border-bottom:1px solid #eee;">Placed by</td><td style="padding:8px;border-bottom:1px solid #eee;">${(sender as any).name || (sender as any).email || "User"}</td></tr>
+                      <tr><td style="padding:8px;font-weight:bold;border-bottom:1px solid #eee;">Order Date</td><td style="padding:8px;border-bottom:1px solid #eee;">${orderDate}</td></tr>
+                    </table>
+                    <h3 style="margin-top:16px;">Items Ordered</h3>
+                    <table style="width:100%;border-collapse:collapse;border:1px solid #eee;">
+                      <thead><tr style="background:#f9fafb;"><th style="padding:6px 8px;text-align:left;border-bottom:2px solid #ddd;">Item</th><th style="padding:6px 8px;text-align:center;border-bottom:2px solid #ddd;">Qty</th></tr></thead>
+                      <tbody>${itemList}</tbody>
+                    </table>
+                    ${portalButton()}
+                  </div>`);
+            }
+          }
+        }
+      } catch (e) { recordEmailError(emailStatus, e); }
+
+      const notifMessage = `New stationary order placed for ${ (branch as any).name || "Branch"} by ${(ctx.user as any).name || "an authorized user"} on ${orderDate}.`;
+      if (clusterId) await notifyClusterUsers(clusterId, "New Stationary Order", `${notifMessage} Please review and approve.`, "stationary_order_created");
+      await notifyStationaryAdmins({ title: "New Stationary Order", message: notifMessage, type: "stationary_order_created" });
+
+      await createAuditLog({ userId: ctx.user.id, userType: "admin", userName: ctx.user.name ?? undefined, action: "place_delegate_stationary_order", entityType: "stationaryOrder", entityId: order.id, details: { branchId: input.branchId, emailStatus } });
+      return { id: order.id, emailStatus };
+    }),
+
+  myDelegateOrders: authedQuery.query(async ({ ctx }) => {
+    if (!ctx.permissions?.stationary_order_on_behalf) return [];
+    const supabase = getSupabaseAdmin();
+    const { data, error } = (await supabase
+      .from("stationary_orders")
+      .select("*, stationary_order_items(*, stationary_items(name, unit, threshold))")
+      .eq("createdBy", ctx.user.id)
+      .order("createdAt", { ascending: false })) as any;
+    if (error) throw new Error(error.message);
+
+    const branchIds: string[] = Array.from(new Set((data ?? []).map((o: any) => o.branchId)));
+    let branchMap: Record<string, { name: string; code: string }> = {};
+    if (branchIds.length > 0) {
+      const { data: branches } = await supabase.from("branches").select("id, name, code").in("id", branchIds);
+      for (const b of (branches ?? []) as any[]) branchMap[b.id] = { name: b.name, code: b.code };
+    }
+
+    return (data ?? []).map((o: any) => ({
+      id: o.id,
+      orderDate: o.orderDate ?? null,
+      status: o.status,
+      createdAt: o.createdAt,
+      branchId: o.branchId,
+      branchName: branchMap[o.branchId]?.name ?? "Branch",
+      branchCode: branchMap[o.branchId]?.code ?? "",
+      items: (o.stationary_order_items ?? []).map((li: any) => ({
+        id: li.id,
+        itemId: li.itemId,
+        quantity: li.quantity,
+        name: li.stationary_items?.name ?? "",
+        unit: li.stationary_items?.unit ?? "",
+        threshold: li.stationary_items?.threshold ?? 0,
+      })),
+    }));
+  }),
+
   // ---------------- Items available to order (with remaining quota) ----------------
   getOrderableItems: authedQuery
     .input(z.object({ branchId: z.string().optional() }).optional())

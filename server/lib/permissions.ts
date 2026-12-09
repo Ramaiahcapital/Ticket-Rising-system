@@ -9,6 +9,7 @@ export const PERMISSION_KEYS = [
   "raise_ticket",
   "view_department_tickets",
   "stationary_order",
+  "stationary_order_on_behalf",
   "stationary_admin",
   "reports",
   "audit_log",
@@ -44,6 +45,7 @@ export function defaultPermissions(profile: Profile): PermissionMap {
     raise_ticket: !!profile.canRaiseTicket,
     view_department_tickets: isAdmin || monitorsDepartment,
     stationary_order: isAdmin || isBranch || hasStationary,
+    stationary_order_on_behalf: false,
     stationary_admin:
       isMainAdmin || (isAdmin && profile.adminRole === "Stationary Admin") || hasStationary,
     reports: isAdmin,

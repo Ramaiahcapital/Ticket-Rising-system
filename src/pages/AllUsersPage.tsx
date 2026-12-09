@@ -35,6 +35,7 @@ const ROLE_CLS: Record<string, string> = {
 const ACCESS_CHIPS: { key: PermissionKey; label: string }[] = [
   { key: "raise_ticket", label: "Tickets" },
   { key: "stationary_order", label: "Ordering" },
+  { key: "stationary_order_on_behalf", label: "All-Branch" },
   { key: "stationary_admin", label: "Stationary" },
   { key: "view_department_tickets", label: "Dept." },
   { key: "email_notifications", label: "Email" },
@@ -324,6 +325,9 @@ export default function AllUsersPage() {
   const [manageTicketAccess, setManageTicketAccess] = useState<Record<string, TicketAccessLevel>>(
     {}
   );
+  const [delegateBranchIds, setDelegateBranchIds] = useState<string[]>([]);
+  const [initialDelegateBranchIds, setInitialDelegateBranchIds] = useState<string[]>([]);
+  const [delegateBranchesLoading, setDelegateBranchesLoading] = useState(false);
   const [manageError, setManageError] = useState("");
   const [saving, setSaving] = useState(false);
 
@@ -355,6 +359,10 @@ export default function AllUsersPage() {
   const setTicketAccess = trpc.userDirectory.setTicketAccess.useMutation({
     onError: (e) => setManageError(e.message),
   });
+  const setDelegateBranches = trpc.userDirectory.setStationaryDelegateBranches.useMutation({
+    onError: (e) => setManageError(e.message),
+  });
+  const { data: allBranches } = trpc.branch.listAll.useQuery(undefined, { enabled: isMainAdmin });
   const toggleActive = trpc.userDirectory.toggleActive.useMutation({
     onSuccess: () => utils.userDirectory.list.invalidate(),
     onError: (e) => alert(e.message),
@@ -406,18 +414,33 @@ export default function AllUsersPage() {
     return accessForDepartment(managing?.ticketAccessDefaults, department);
   };
 
-  const openManage = (row: DirectoryUser) => {
+  const openManage = async (row: DirectoryUser) => {
     setManaging(row);
     setManageError("");
     setManageDepartment(row.department ?? "");
     setManagePermissions(permissionMapOf(row.permissions));
     setManageTicketAccessAll(row.ticketAccessExplicit?.all ?? "");
     setManageTicketAccess({ ...(row.ticketAccessExplicit?.departments ?? {}) });
+    setDelegateBranchIds([]);
+    setInitialDelegateBranchIds([]);
+    setDelegateBranchesLoading(true);
+    try {
+      const ids = await utils.userDirectory.getStationaryDelegateBranches.fetch({ id: row.id });
+      const safe = Array.isArray(ids) ? (ids as string[]) : [];
+      setDelegateBranchIds(safe);
+      setInitialDelegateBranchIds(safe);
+    } catch {
+      // keep empty; save will still work explicitly
+    } finally {
+      setDelegateBranchesLoading(false);
+    }
   };
 
   const closeManage = () => {
     setManaging(null);
     setManageError("");
+    setDelegateBranchIds([]);
+    setInitialDelegateBranchIds([]);
   };
 
   const refreshAfterManage = async () => {
@@ -477,6 +500,12 @@ export default function AllUsersPage() {
         });
       }
 
+      const nextDelegate = [...delegateBranchIds].sort();
+      const prevDelegate = [...initialDelegateBranchIds].sort();
+      if (JSON.stringify(nextDelegate) !== JSON.stringify(prevDelegate)) {
+        await setDelegateBranches.mutateAsync({ id: managing.id, branchIds: delegateBranchIds });
+      }
+
       await refreshAfterManage();
       closeManage();
     } catch {
@@ -495,6 +524,8 @@ export default function AllUsersPage() {
       setManagePermissions(defaultPermissionMap(managing.defaults));
       setManageTicketAccessAll("");
       setManageTicketAccess({});
+      setDelegateBranchIds([]);
+      setInitialDelegateBranchIds([]);
       await refreshAfterManage();
     } catch {
       // handled by onError
@@ -953,6 +984,70 @@ export default function AllUsersPage() {
                       </div>
                     </div>
                   ))}
+
+                  {managePermissions.stationary_order_on_behalf && (
+                    <div className="rounded-lg border border-amber-200 bg-amber-50/40 p-3">
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <p className="text-sm font-medium text-gray-800">All stationary order — allowed branches</p>
+                          <p className="mt-1 text-xs text-gray-500">
+                            This user can place stationary orders on behalf of the selected branches. Orders are created for that branch and remain visible to the branch user.
+                          </p>
+                        </div>
+                        <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800">
+                          {delegateBranchIds.length} selected
+                        </span>
+                      </div>
+
+                      {delegateBranchesLoading ? (
+                        <p className="mt-3 text-xs text-gray-500">Loading branches…</p>
+                      ) : (
+                        <div className="mt-3 max-h-52 overflow-y-auto rounded-lg border border-gray-200 bg-white">
+                          {(allBranches ?? []).length === 0 ? (
+                            <p className="p-3 text-xs text-gray-500">No active branches found.</p>
+                          ) : (
+                            (allBranches ?? []).map((b: any) => {
+                              const checked = delegateBranchIds.includes(b.id);
+                              return (
+                                <label key={b.id} className="flex cursor-pointer items-center gap-2 border-b border-gray-100 px-3 py-2 last:border-b-0 hover:bg-gray-50">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={(e) => {
+                                      setDelegateBranchIds((prev) =>
+                                        e.target.checked ? [...prev, b.id] : prev.filter((id) => id !== b.id)
+                                      );
+                                    }}
+                                    className="h-4 w-4 rounded text-red-600"
+                                  />
+                                  <span className="text-sm text-gray-700">
+                                    {b.name}
+                                    {b.code ? <span className="text-gray-400"> ({b.code})</span> : null}
+                                  </span>
+                                </label>
+                              );
+                            })
+                          )}
+                        </div>
+                      )}
+                      <div className="mt-2 flex gap-3">
+                        <button
+                          type="button"
+                          onClick={() => setDelegateBranchIds(((allBranches ?? []) as any[]).map((b) => b.id))}
+                          className="text-xs font-medium text-red-600 hover:underline"
+                        >
+                          Select all
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDelegateBranchIds([])}
+                          className="text-xs font-medium text-gray-500 hover:underline"
+                        >
+                          Clear
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
 

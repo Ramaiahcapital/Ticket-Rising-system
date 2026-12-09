@@ -6,6 +6,7 @@ export const PERMISSION_KEYS = [
   "raise_ticket",
   "view_department_tickets",
   "stationary_order",
+  "stationary_order_on_behalf",
   "stationary_admin",
   "reports",
   "audit_log",
@@ -53,6 +54,12 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
         key: "stationary_order",
         label: "Order stationary",
         description: "Open the stationary portal and place branch orders.",
+      },
+      {
+        key: "stationary_order_on_behalf",
+        label: "All branch stationary ordering",
+        description:
+          "Order stationary on behalf of selected branches (useful when a branch manager is unavailable). Configure allowed branches below.",
       },
       {
         key: "stationary_admin",

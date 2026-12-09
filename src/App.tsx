@@ -17,6 +17,7 @@ import AuditLogPage from "@/pages/AuditLogPage";
 import ReportsPage from "@/pages/ReportsPage";
 import StationaryAdmin from "@/pages/StationaryAdmin";
 import StationaryPortal from "@/pages/StationaryPortal";
+import StationaryDelegatePortal from "@/pages/StationaryDelegatePortal";
 import BranchesPage from "@/pages/BranchesPage";
 import ClusterManagement from "@/pages/ClusterManagement";
 import ClusterDashboard from "@/pages/ClusterDashboard";
@@ -175,6 +176,14 @@ export default function App() {
         element={
           <ProtectedRoute requirePermission="stationary_admin">
             <StationaryAdmin />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/stationary/all-branches"
+        element={
+          <ProtectedRoute requirePermission="stationary_order_on_behalf">
+            <StationaryDelegatePortal />
           </ProtectedRoute>
         }
       />

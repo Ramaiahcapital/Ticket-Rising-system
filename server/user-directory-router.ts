@@ -518,6 +518,17 @@ export const userDirectoryRouter = createRouter({
         .eq("userId", input.id);
       if (accessError) throw new Error(accessError.message);
 
+      // Delegate branch assignments are part of this user's stationary setup.
+      const { error: delegateErr } = await (supabase as any)
+        .from("user_stationary_delegate_branches")
+        .delete()
+        .eq("userId", input.id);
+      if (delegateErr) {
+        const msg = String((delegateErr as any).message || "");
+        const missing = msg.includes("user_stationary_delegate_branches") && (msg.includes("schema cache") || msg.includes("does not exist") || msg.includes("relation"));
+        if (!missing) throw new Error(delegateErr.message);
+      }
+
       await createAuditLog({
         userId: ctx.user.id,
         userType: "admin",
@@ -592,6 +603,95 @@ export const userDirectoryRouter = createRouter({
       });
 
       return { password: newPassword };
+    }),
+
+  getStationaryDelegateBranches: mainAdminQuery
+    .input(z.object({ id: z.string() }))
+    .query(async ({ input }) => {
+      const supabase = getSupabaseAdmin();
+      const { data, error } = await (supabase as any)
+        .from("user_stationary_delegate_branches")
+        .select("branchId")
+        .eq("userId", input.id);
+      if (error) {
+        const msg = String((error as any).message || "");
+        if (msg.includes("user_stationary_delegate_branches") && (msg.includes("schema cache") || msg.includes("does not exist") || msg.includes("relation"))) {
+          return [];
+        }
+        throw new Error(error.message);
+      }
+      return (data ?? []).map((r: any) => r.branchId as string);
+    }),
+
+  setStationaryDelegateBranches: mainAdminQuery
+    .input(z.object({ id: z.string(), branchIds: z.array(z.string()) }))
+    .mutation(async ({ ctx, input }) => {
+      const supabase = getSupabaseAdmin();
+      const { data: target } = await supabase
+        .from("profiles")
+        .select("*")
+        .eq("id", input.id)
+        .maybeSingle();
+      if (!target) throw new Error("User not found");
+
+      // Validate branches exist
+      const uniqueBranchIds = Array.from(new Set(input.branchIds.filter(Boolean)));
+      if (uniqueBranchIds.length > 0) {
+        const { data: branches, error: bErr } = await supabase
+          .from("branches")
+          .select("id")
+          .in("id", uniqueBranchIds);
+        if (bErr) throw new Error(bErr.message);
+        const found = new Set((branches ?? []).map((b: any) => b.id));
+        const missing = uniqueBranchIds.filter((id) => !found.has(id));
+        if (missing.length > 0) throw new Error("One or more selected branches were not found.");
+      }
+
+      const { error: delErr } = await (supabase as any)
+        .from("user_stationary_delegate_branches")
+        .delete()
+        .eq("userId", input.id);
+      if (delErr) {
+        const msg = String((delErr as any).message || "");
+        if (msg.includes("user_stationary_delegate_branches") && (msg.includes("schema cache") || msg.includes("does not exist") || msg.includes("relation"))) {
+          throw new Error("The delegate-branches table is missing. Run supabase/user-stationary-delegate-branches.sql in Supabase SQL Editor, then try again.");
+        }
+        throw new Error(delErr.message);
+      }
+
+      if (uniqueBranchIds.length > 0) {
+        const rows = uniqueBranchIds.map((branchId) => ({
+          userId: input.id,
+          branchId,
+          createdBy: ctx.user.id,
+        }));
+        const { error: insErr } = await (supabase as any)
+          .from("user_stationary_delegate_branches")
+          .insert(rows);
+        if (insErr) {
+          const msg = String((insErr as any).message || "");
+          if (msg.includes("user_stationary_delegate_branches") && (msg.includes("schema cache") || msg.includes("does not exist") || msg.includes("relation"))) {
+            throw new Error("The delegate-branches table is missing. Run supabase/user-stationary-delegate-branches.sql in Supabase SQL Editor, then try again.");
+          }
+          throw new Error(insErr.message);
+        }
+      }
+
+      await createAuditLog({
+        userId: ctx.user.id,
+        userType: "admin",
+        userName: ctx.user.name || "Admin",
+        action: "set_stationary_delegate_branches",
+        entityType: "profile",
+        entityId: input.id,
+        details: {
+          target: displayName(target as Profile),
+          branchIds: uniqueBranchIds,
+          count: uniqueBranchIds.length,
+        },
+      });
+
+      return { success: true, branchIds: uniqueBranchIds };
     }),
 
   deleteUser: mainAdminQuery
