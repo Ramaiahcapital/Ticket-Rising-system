@@ -954,7 +954,7 @@ export const stationaryRouter = createRouter({
     .input(z.object({ orderId: z.string() }))
     .mutation(async ({ ctx, input }) => {
       const supabase = getSupabaseAdmin();
-      if (!ctx.permissions?.stationary_order) throw new Error("You do not have stationary ordering access.");
+      if (!ctx.permissions?.stationary_order && !ctx.permissions?.stationary_order_on_behalf) throw new Error("You do not have stationary ordering access.");
       const branchId = (ctx.user as any).branchId as string | null | undefined;
 
       const { data: order, error: oErr } = await supabase
@@ -1046,7 +1046,7 @@ export const stationaryRouter = createRouter({
     .input(z.object({ orderItemId: z.string(), quantity: z.number().int().min(0) }))
     .mutation(async ({ ctx, input }) => {
       const supabase = getSupabaseAdmin();
-      if (!ctx.permissions?.stationary_order) throw new Error("You do not have stationary ordering access.");
+      if (!ctx.permissions?.stationary_order && !ctx.permissions?.stationary_order_on_behalf) throw new Error("You do not have stationary ordering access.");
       const branchId = (ctx.user as any).branchId as string | null | undefined;
 
       const { data: li, error: liErr } = await supabase
@@ -1105,7 +1105,7 @@ export const stationaryRouter = createRouter({
     .input(z.object({ orderItemId: z.string() }))
     .mutation(async ({ ctx, input }) => {
       const supabase = getSupabaseAdmin();
-      if (!ctx.permissions?.stationary_order) throw new Error("You do not have stationary ordering access.");
+      if (!ctx.permissions?.stationary_order && !ctx.permissions?.stationary_order_on_behalf) throw new Error("You do not have stationary ordering access.");
       const branchId = (ctx.user as any).branchId as string | null | undefined;
 
       const { data: li, error: liErr } = await supabase
@@ -1156,7 +1156,7 @@ export const stationaryRouter = createRouter({
     .input(z.object({ orderId: z.string(), itemId: z.string(), quantity: z.number().int().min(1) }))
     .mutation(async ({ ctx, input }) => {
       const supabase = getSupabaseAdmin();
-      if (!ctx.permissions?.stationary_order) throw new Error("You do not have stationary ordering access.");
+      if (!ctx.permissions?.stationary_order && !ctx.permissions?.stationary_order_on_behalf) throw new Error("You do not have stationary ordering access.");
       const branchId = (ctx.user as any).branchId as string | null | undefined;
 
       const { data: order, error: oErr } = await supabase
@@ -1218,7 +1218,7 @@ export const stationaryRouter = createRouter({
     .input(z.object({ orderId: z.string() }))
     .mutation(async ({ ctx, input }) => {
       const supabase = getSupabaseAdmin();
-      if (!ctx.permissions?.stationary_order) throw new Error("You do not have stationary ordering access.");
+      if (!ctx.permissions?.stationary_order && !ctx.permissions?.stationary_order_on_behalf) throw new Error("You do not have stationary ordering access.");
       const branchId = (ctx.user as any).branchId as string | null | undefined;
 
       const { data: order, error: oErr } = await supabase
