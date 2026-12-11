@@ -628,7 +628,7 @@ export const clusterRouter = createRouter({
       // Fetch the line item with its order and item details
       const { data: li, error: liErr } = await supabase
         .from("stationary_order_items")
-        .select("orderId, itemId, quantity")
+        .select("orderId, itemId, quantity, unitPrice")
         .eq("id", input.orderItemId)
         .single();
       if (liErr || !li) throw new Error("Order item not found");
@@ -671,9 +671,10 @@ export const clusterRouter = createRouter({
         }
       }
 
+      const unitPrice = Number((li as any).unitPrice ?? 0);
       const { error: updErr } = await supabase
         .from("stationary_order_items")
-        .update({ quantity: input.quantity })
+        .update({ quantity: input.quantity, lineTotal: unitPrice * input.quantity })
         .eq("id", input.orderItemId);
       if (updErr) throw new Error(updErr.message);
       await createAuditLog({ userId: user.id, userType: "system", userName: user.name || "Cluster Admin", action: "edit_cluster_order_qty", entityType: "stationaryOrder", entityId: li.orderId, details: { orderItemId: input.orderItemId, itemName: item?.name ?? null, quantity: input.quantity, previousQuantity: li.quantity } });

@@ -1051,7 +1051,7 @@ export const stationaryRouter = createRouter({
 
       const { data: li, error: liErr } = await supabase
         .from("stationary_order_items")
-        .select("orderId, itemId, quantity")
+        .select("orderId, itemId, quantity, unitPrice")
         .eq("id", input.orderItemId)
         .single();
       if (liErr || !li) throw new Error("Order item not found");
@@ -1088,9 +1088,10 @@ export const stationaryRouter = createRouter({
         }
       }
 
+      const unitPrice = Number((li as any).unitPrice ?? 0);
       const { error: updErr } = await supabase
         .from("stationary_order_items")
-        .update({ quantity: input.quantity })
+        .update({ quantity: input.quantity, lineTotal: unitPrice * input.quantity })
         .eq("id", input.orderItemId);
       if (updErr) throw new Error(updErr.message);
 
@@ -1271,17 +1272,16 @@ export const stationaryRouter = createRouter({
 
       if (input?.branchId) query = query.eq("branchId", input.branchId);
 
-      let from = input?.from;
-      let to = input?.to;
+      // Filter by orderDate (business date) to match the Orders tab / monthly reporting.
       if (input?.month) {
-        const [y, m] = input.month.split("-");
-        const start = new Date(Number(y), Number(m) - 1, 1);
-        const end = new Date(Number(y), Number(m), 0, 23, 59, 59);
-        from = start.toISOString();
-        to = end.toISOString();
+        const [y, m] = input.month.split("-").map(Number);
+        const monthStart = `${input.month}-01`;
+        const monthEnd = new Date(y, m, 1).toISOString().slice(0, 10);
+        query = query.gte("orderDate", monthStart).lt("orderDate", monthEnd);
+      } else {
+        if (input?.from) query = query.gte("orderDate", input.from);
+        if (input?.to) query = query.lte("orderDate", input.to);
       }
-      if (from) query = query.gte("createdAt", from);
-      if (to) query = query.lte("createdAt", to);
 
       const { data, error } = (await query) as any;
       if (error) throw new Error(error.message);
@@ -1626,7 +1626,7 @@ export const stationaryRouter = createRouter({
       // Fetch the line item with its order and item details
       const { data: li, error: liErr } = await supabase
         .from("stationary_order_items")
-        .select("orderId, itemId, quantity")
+        .select("orderId, itemId, quantity, unitPrice")
         .eq("id", input.orderItemId)
         .single();
       if (liErr || !li) throw new Error("Order item not found");
@@ -1665,9 +1665,10 @@ export const stationaryRouter = createRouter({
         }
       }
 
+      const unitPrice = Number((li as any).unitPrice ?? 0);
       const { error: updErr } = await supabase
         .from("stationary_order_items")
-        .update({ quantity: input.quantity })
+        .update({ quantity: input.quantity, lineTotal: unitPrice * input.quantity })
         .eq("id", input.orderItemId);
       if (updErr) throw new Error(updErr.message);
       await createAuditLog({ userId: ctx.user.id, userType: "admin", action: "edit_stationary_order_qty", entityType: "stationaryOrder", entityId: li.orderId, details: { orderItemId: input.orderItemId, quantity: input.quantity } });
