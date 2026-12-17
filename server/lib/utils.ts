@@ -1,6 +1,6 @@
 import { getSupabaseAdmin } from "./supabase.js";
 import { sendEmailFromUserResult } from "../email-service.js";
-import { defaultPermissions, getExplicitPermissionsFor, mergePermissions } from "./permissions.js";
+
 import type {
   AuditLogRow,
   NotificationRow,
@@ -170,36 +170,36 @@ export async function notifyAllAdmins(params: {
   }
 }
 
-/** Active users who can manage stationary: super admin and anyone with effective stationary_admin. */
+/**
+ * Active users who should receive stationary admin notifications:
+ * super admin (main admin), users whose admin role is Stationary Admin,
+ * and users explicitly granted stationary_admin in Users & Access.
+ *
+ * Regular admins/sub-admins with only ticket/department access must NOT
+ * receive stationary emails/notifications.
+ */
 export async function getStationaryAdminRecipients(): Promise<Profile[]> {
   const supabase = getSupabaseAdmin();
-  const [adminsRes, transferRes, overrideRes] = await Promise.all([
-    supabase.from("profiles").select("*").eq("role", "admin").eq("isActive", true),
-    supabase.from("profiles").select("*").eq("role", "transfer").eq("stationaryAccess", true).eq("isActive", true),
-    supabase.from("user_permissions").select("userId").eq("permission", "stationary_admin").eq("granted", true),
+  const [profilesRes, overridesRes] = await Promise.all([
+    supabase.from("profiles").select("*").eq("isActive", true),
+    supabase
+      .from("user_permissions")
+      .select("userId, permission, granted")
+      .eq("permission", "stationary_admin"),
   ]);
+  if (profilesRes.error) throw new Error(profilesRes.error.message);
+  if (overridesRes.error) throw new Error(overridesRes.error.message);
 
-  const byId = new Map<string, Profile>();
-  for (const p of (adminsRes.data as Profile[] | null) ?? []) byId.set(p.id, p);
-  for (const p of (transferRes.data as Profile[] | null) ?? []) byId.set(p.id, p);
-
-  const overrideIds = ((overrideRes.data as { userId: string }[] | null) ?? [])
-    .map((r) => r.userId)
-    .filter((id) => !byId.has(id));
-  if (overrideIds.length) {
-    const { data: extra } = await supabase
-      .from("profiles")
-      .select("*")
-      .in("id", overrideIds)
-      .eq("isActive", true);
-    for (const p of (extra as Profile[] | null) ?? []) byId.set(p.id, p);
+  const explicit = new Map<string, boolean>();
+  for (const row of (overridesRes.data ?? []) as { userId: string; granted: boolean }[]) {
+    explicit.set(row.userId, !!row.granted);
   }
 
-  const profiles = [...byId.values()];
-  const overrides = await getExplicitPermissionsFor(profiles.map((p) => p.id));
-  return profiles.filter((p) => {
-    const effective = mergePermissions(defaultPermissions(p), overrides.get(p.id) ?? {});
-    return !!effective.stationary_admin;
+  return ((profilesRes.data as Profile[] | null) ?? []).filter((p) => {
+    const isSuperAdmin = p.role === "admin" && !p.adminRole;
+    const isStationaryAdminRole = p.role === "admin" && p.adminRole === "Stationary Admin";
+    const granted = explicit.get(p.id);
+    return isSuperAdmin || isStationaryAdminRole || granted === true;
   });
 }
 

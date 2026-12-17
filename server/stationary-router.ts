@@ -885,7 +885,7 @@ export const stationaryRouter = createRouter({
         }
       } catch (e) { recordEmailError(emailStatus, e); }
 
-      // In-app notifications: admins + cluster
+      // In-app notifications: stationary admins + cluster
       const { data: branchInfo } = await supabase
         .from("branches")
         .select("name, code")
@@ -973,10 +973,10 @@ export const stationaryRouter = createRouter({
       const emailStatus = { sent: 0, failed: 0, errors: [] as string[] };
       const orderDateLabel = order.orderDate || (order.createdAt ? new Date(order.createdAt).toLocaleDateString() : new Date().toLocaleDateString());
 
-      // Send "Order Received" email to all admins + the order's cluster users.
+      // Send "Order Received" email to stationary admins + the order's cluster users only.
       try {
         const [{ data: admins }, { data: clusterUsers }, { data: sender }, { data: clusterInfo }, { data: orderLines }] = await Promise.all([
-          supabase.from("profiles").select("id, email").eq("role", "admin").eq("isActive", true),
+          (async () => ({ data: await getStationaryAdminRecipients() }))(),
           order.clusterId
             ? supabase.from("profiles").select("id, email").eq("clusterId", order.clusterId).eq("role", "cluster").eq("isActive", true)
             : Promise.resolve({ data: [] }),
